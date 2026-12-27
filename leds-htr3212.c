@@ -48,6 +48,9 @@
 
 #define HTR3212_NUM_CHANNELS	12
 
+/* The left stick's chip sometimes doesn't acknowledge a write. */
+#define HTR3212_WRITE_TRIES	3
+
 /* How long all LEDs stay dark before the chip's supply is released. */
 #define HTR3212_POWER_OFF_DELAY_MS	1000
 
@@ -98,7 +101,7 @@ struct htr3212_status {
 
 static int htr3212_write_buf(struct i2c_client *client, u8 *buf, u16 len)
 {
-	int ret = 0;
+	int ret = 0, tries = HTR3212_WRITE_TRIES;
 	struct i2c_msg msgs;
 
 	memset(&msgs, 0, sizeof(struct i2c_msg));
@@ -107,15 +110,22 @@ static int htr3212_write_buf(struct i2c_client *client, u8 *buf, u16 len)
 	msgs.buf = buf;
 	msgs.len = len;
 
-	ret = i2c_transfer(client->adapter, &msgs, 1);
-	if (ret != 1) {
-		if (ret >= 0)
-			ret = -EIO;
-		dev_err(&client->dev, "i2c_transfer(write) fail %d\n", ret);
-		return ret;
+	/*
+	 * Nothing else writes the LED again until its brightness changes, so
+	 * a lost write would leave it wrong. Writes can safely be repeated.
+	 */
+	while (tries--) {
+		ret = i2c_transfer(client->adapter, &msgs, 1);
+		if (ret == 1)
+			return 0;
+		if (tries)
+			usleep_range(1000, 2000);
 	}
 
-	return 0;
+	if (ret >= 0)
+		ret = -EIO;
+	dev_err(&client->dev, "i2c_transfer(write) fail %d\n", ret);
+	return ret;
 }
 
 static int htr3212_write_reg(struct i2c_client *client, u8 addr, u8 value)
